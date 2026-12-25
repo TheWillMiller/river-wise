@@ -9,6 +9,8 @@
 - Show an unavailable trend for insufficient history and an unknown category when thresholds or water states are missing. Identify the correct provider in load errors.
 - Preserve fractional threshold values and distinguish crests at flood stage from crests just above or below it.
 - Improve narrow hydrographs with larger axis labels and a separate threshold key. Avoid duplicated ticks for a single point and identify only the series actually plotted.
+- Limit each gauge request to 30 seconds so stalled requests cannot block later refreshes. Keep observed levels visible if only the US forecast or UK flow request times out.
+- Accept single UK readings and use the most recent valid flow when readings arrive out of order.
 
 ## 0.2.10
 

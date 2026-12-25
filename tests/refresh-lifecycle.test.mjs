@@ -5,6 +5,7 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../river-wise-card.js", import.meta.url), "utf8");
 const cadence = 15 * 60 * 1000;
+const timeout = 30_000;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const deferred = () => {
   let resolve, reject;
@@ -32,6 +33,7 @@ function setup() {
   const timers = new Map(), calls = [], rendered = [], errors = [], registry = new Map();
   let now = 0, nextId = 0;
   let respond = async (url) => fixture(url);
+  let decode = async (data) => data;
   const context = vm.createContext({
     window: { customCards: [] }, console, AbortController,
     HTMLElement: class {
@@ -45,10 +47,16 @@ function setup() {
       return id;
     },
     clearInterval: (id) => timers.delete(id),
+    setTimeout: (fn, delay) => {
+      const id = nextId++;
+      timers.set(id, { fn, next: now + delay });
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
     fetch: async (url, options) => {
       calls.push({ url, ...options });
       const data = await respond(url, options);
-      return { ok: true, json: async () => data };
+      return { ok: true, json: () => decode(data, url) };
     },
   });
   vm.runInContext(source, context);
@@ -62,17 +70,23 @@ function setup() {
     card, calls, timers, rendered, errors,
     config: (overrides = {}) => card.setConfig({ gauge: "US1", ...overrides }),
     respond: (fn) => { respond = fn; },
+    decode: (fn) => { decode = fn; },
     connect: () => { card.isConnected = true; card.connectedCallback(); },
     disconnect: () => { card.isConnected = false; card.disconnectedCallback(); },
+    tick: () => [...timers.values()].find(timer => timer.interval === cadence).fn(),
     advance: async (ms) => {
-      now += ms;
-      for (const timer of timers.values()) {
-        while (timer.next <= now) {
-          timer.next += timer.interval;
-          timer.fn();
-        }
-      }
+      const target = now + ms;
       await flush();
+      while (timers.size) {
+        const [id, timer] = [...timers].sort((a, b) => a[1].next - b[1].next)[0];
+        if (timer.next > target) break;
+        now = timer.next;
+        if (timer.interval) timer.next += timer.interval;
+        else timers.delete(id);
+        timer.fn();
+        await flush();
+      }
+      now = target;
     },
   };
 }
@@ -113,7 +127,11 @@ test("slow requests skip ticks and manual loads without overlapping", async () =
   h.respond(() => pending.promise);
   h.config();
   h.connect();
-  await h.advance(3 * cadence);
+  // Simulate overdue interval callbacks delivered together before the deadline.
+  await h.advance(timeout - 1);
+  h.tick();
+  h.tick();
+  h.tick();
   await h.card.load();
   assert.equal(h.calls.length, 3);
   pending.resolve({});
@@ -202,7 +220,8 @@ test("one failed request does not release the batch while other requests are pen
   h.config();
   h.connect();
   await flush();
-  await h.advance(cadence);
+  await h.advance(timeout - 1);
+  h.tick();
   assert.equal(h.calls.length, 3);
   pending.resolve({});
   await flush();
@@ -342,7 +361,7 @@ test("fetchJson handles HTTP and JSON errors and passes the abort signal", async
   // A separate VM lets this test exercise real HTTP response handling directly.
   const registry = new Map();
   const context = vm.createContext({
-    window: { customCards: [] }, HTMLElement: class {}, console,
+    window: { customCards: [] }, HTMLElement: class {}, console, AbortController, setTimeout, clearTimeout,
     customElements: { get: (key) => registry.get(key), define: (key, value) => registry.set(key, value) },
     fetch: async () => bad,
   });
@@ -354,4 +373,122 @@ test("fetchJson handles HTTP and JSON errors and passes the abort signal", async
   controller.abort();
   await assert.rejects(h.card.fetchJson("https://example.test", controller.signal), { name: "AbortError" });
   assert.equal(h.calls.length, 0);
+});
+
+for (const [provider, count] of [["us_nwps", 3], ["uk_ea", 1], ["de_pegelonline", 2]]) {
+  test(provider + " hung requests expire without immediate retry, then recover on schedule", async () => {
+    const h = setup(), late = deferred();
+    h.respond(() => late.promise); // Even a transport ignoring abort cannot hold the refresh lock.
+    h.config({ provider });
+    h.connect();
+    await h.advance(timeout - 1);
+    assert.equal(h.errors.length, 0);
+    assert.ok(h.calls.every(call => !call.signal.aborted));
+    await h.advance(1);
+    assert.equal(h.errors.length, 1);
+    assert.match(h.errors[0].message, /timed out/i);
+    assert.ok(h.calls.every(call => call.signal.aborted));
+    assert.equal(h.calls.length, count);
+    assert.equal(h.timers.size, 1);
+    h.respond(async url => fixture(url));
+    await h.advance(cadence - timeout - 1);
+    assert.equal(h.calls.length, count);
+    await h.advance(1);
+    assert.equal(h.rendered.length, 1);
+    const recoveredCount = h.calls.length;
+    late.resolve(fixture(h.calls[0].url));
+    await flush();
+    assert.equal(h.calls.length, recoveredCount, "no stale follow-up requests");
+    assert.equal(h.rendered.length, 1);
+    assert.equal(h.errors.length, 1);
+    assert.equal(h.timers.size, 1);
+  });
+}
+
+test("a forecast body that never finishes still leaves observations visible", async () => {
+  const h = setup(), body = deferred();
+  h.decode((data, url) => url.endsWith("/forecast") ? body.promise : data);
+  h.config();
+  h.connect();
+  await h.advance(timeout);
+  assert.equal(h.rendered.length, 1);
+  assert.equal(h.rendered[0].model.forecast, null);
+  assert.match(h.rendered[0].model.debug.fallbackBehavior[0], /timed out/i);
+  assert.equal(h.errors.length, 0);
+  assert.equal(h.calls.filter(call => call.signal.aborted).length, 1);
+  body.reject(new Error("late body error"));
+  await h.advance(cadence - timeout);
+  assert.equal(h.calls.length, 6);
+  assert.equal(h.errors.length, 0);
+  assert.equal(h.timers.size, 1);
+});
+
+test("timing out optional UK flow does not discard the water level", async () => {
+  const h = setup();
+  h.respond(url => {
+    if (url.endsWith("?latest")) return new Promise(() => {});
+    const payload = fixture(url);
+    if (!url.includes("/readings")) payload.items.measures.push({
+      "@id": "https://environment.data.gov.uk/flow", parameter: "flow", unitName: "m³/s",
+    });
+    return payload;
+  });
+  h.config({ provider: "uk_ea", uk_station: "UK1" });
+  h.connect();
+  await h.advance(timeout);
+  assert.equal(h.rendered.length, 1);
+  const { model } = h.rendered[0];
+  assert.equal(model.stage, 2);
+  assert.equal(model.flow, null);
+  assert.match(model.debug.fallbackBehavior[0], /timed out/i);
+  assert.equal(h.timers.size, 1);
+});
+
+test("switching providers cancels a hung body and clears its deadline", async () => {
+  const h = setup();
+  h.decode(() => new Promise(() => {}));
+  h.config();
+  h.connect();
+  await h.advance(timeout - 1);
+  h.decode(data => data);
+  h.config({ provider: "de_pegelonline", de_station: "DE1" });
+  await flush();
+  assert.equal(h.rendered.length, 1);
+  assert.equal(h.rendered[0].model.id, "DE1");
+  await h.advance(timeout);
+  assert.equal(h.errors.length, 0);
+  assert.equal(h.calls.length, 5);
+  assert.equal(h.timers.size, 1);
+});
+
+test("a persistent outage makes only one nonoverlapping batch per interval", async () => {
+  const h = setup();
+  h.respond(() => new Promise(() => {}));
+  h.config({ show_forecast: false });
+  h.connect();
+  await h.advance(3 * cadence + timeout);
+  assert.equal(h.calls.length, 8, "initial batch plus three retries, each with two requests");
+  assert.equal(h.errors.length, 4);
+  assert.ok(h.calls.every(call => call.signal.aborted));
+  assert.equal(h.timers.size, 1);
+  h.disconnect();
+  assert.equal(h.timers.size, 0);
+});
+
+test("a stalled UK reading receives its own deadline after a slow metadata response", async () => {
+  const h = setup(), metadata = deferred();
+  h.respond(url => url.includes("/readings") ? new Promise(() => {}) : metadata.promise);
+  h.config({ provider: "uk_ea", uk_station: "UK1" });
+  h.connect();
+  await h.advance(timeout - 1);
+  metadata.resolve(fixture(h.calls[0].url));
+  await h.advance(timeout - 1);
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.errors.length, 0);
+  await h.advance(1);
+  assert.equal(h.errors.length, 1);
+  assert.match(h.errors[0].message, /timed out/i);
+  assert.equal(h.calls[0].signal.aborted, false);
+  assert.equal(h.calls[1].signal.aborted, true);
+  assert.equal(h.timers.size, 1);
 });

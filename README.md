@@ -71,6 +71,8 @@ Helpful details include Home Assistant version, HACS version, RiverWise version,
 
 Refreshes do not overlap. Provider errors are retried at the next interval, and changing the card configuration cancels the old request before fetching the new selection. The cadence matches TideWise and the [Environment Agency's 15-minute readings update cycle](https://environment.data.gov.uk/flood-monitoring/doc/reference#readings); individual gauges may report less often. Browser suspension can delay timers.
 
+Each gauge request has a 30-second timeout, including the response body. If a required request times out, the card displays an error and tries again at the next scheduled refresh. If only the US forecast or UK flow request times out, the card still shows available water levels.
+
 ### Reading the gauge
 
 **Updated** shows the observation time supplied with the displayed water level. A successful refresh can still return an older reading. If station metadata and history disagree, the card selects the newest valid dated level. A tie goes to the station's current measurement. A level without a timestamp is shown only when no dated level is available, with **Unknown** for its time.

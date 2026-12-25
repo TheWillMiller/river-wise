@@ -109,6 +109,7 @@ const RIVER_WISE_STATE_NAMES = {
 const RIVER_WISE_PEGELONLINE_BASE = "https://www.pegelonline.wsv.de/webservices/rest-api/v2";
 // Match TideWise's provider refresh cadence.
 const RIVER_WISE_REFRESH_INTERVAL = 15 * 60 * 1000;
+const RIVER_WISE_REQUEST_TIMEOUT = 30_000;
 
 class RiverWiseCard extends HTMLElement {
   setConfig(config) {
@@ -249,14 +250,37 @@ class RiverWiseCard extends HTMLElement {
   }
 
   async fetchJson(url, signal) {
-    if (signal) signal.throwIfAborted();
-    const response = await fetch(url, { mode: "cors", signal });
-    if (!response.ok) {
-      throw new Error(`${response.status} ${response.statusText}`);
+    signal?.throwIfAborted();
+    // Keep deadlines local to each request. Aborting the whole batch would
+    // discard usable observations and trigger an immediate reload in load().
+    const request = new AbortController();
+    let timer, cancel;
+    const cancelled = new Promise((_, reject) => {
+      const stop = (reason) => {
+        clearTimeout(timer);
+        reject(reason);
+        request.abort(reason);
+      };
+      cancel = () => stop(signal.reason);
+      signal?.addEventListener("abort", cancel, { once: true });
+      timer = setTimeout(() => {
+        stop(new Error(`Request timed out after ${RIVER_WISE_REQUEST_TIMEOUT / 1000} seconds.`));
+      }, RIVER_WISE_REQUEST_TIMEOUT);
+    });
+    const read = async () => {
+      const response = await fetch(url, { mode: "cors", signal: request.signal });
+      request.signal.throwIfAborted();
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      return response.json();
+    };
+    try {
+      // Include the response body and release the lock even if a fetch
+      // implementation ignores abort or never settles its JSON promise.
+      return await Promise.race([read(), cancelled]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
     }
-    const data = await response.json();
-    if (signal) signal.throwIfAborted();
-    return data;
   }
 
   async loadUkEa(debug, config = this.config, signal) {
@@ -288,9 +312,11 @@ class RiverWiseCard extends HTMLElement {
     if (flowMeasure && flowMeasure["@id"]) {
       try {
         const flowData = await this.fetchJson(`${this.httpsUrl(flowMeasure["@id"])}/readings?latest`, signal);
-        const flowItems = Array.isArray(flowData.items) ? flowData.items : [];
-        const latestFlow = flowItems.length ? flowItems[flowItems.length - 1] : null;
-        flow = this.validNumber(latestFlow && latestFlow.value);
+        const flowItems = Array.isArray(flowData?.items) ? flowData.items : [flowData?.items];
+        const latestFlow = this.normalizeEaReadings(flowItems).at(-1);
+        // The latest endpoint may supply a single undated value. Multiple
+        // readings require timestamps to determine which one is current.
+        flow = latestFlow?.stage ?? (flowItems.length === 1 ? this.validNumber(flowItems[0]?.value) : null);
         flowUnit = flowMeasure.unitName || "";
       } catch (error) {
         debug.fallbackBehavior.push(`UK flow unavailable: ${error.message}`);
@@ -489,7 +515,7 @@ class RiverWiseCard extends HTMLElement {
   }
 
   normalizeEaReadings(items) {
-    return this.normalizeSeries(items, "dateTime", "value");
+    return this.normalizeSeries(Array.isArray(items) ? items : [items], "dateTime", "value");
   }
 
   normalize(metadata, observed, forecast, debug) {

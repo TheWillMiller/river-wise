@@ -301,3 +301,29 @@ test("provider errors identify the affected data source", () => {
     strict.ok(container.innerHTML.includes(name + " gauge data"));
   }
 });
+
+test("UK flow uses the newest valid timestamp and accepts a single latest reading", async () => {
+  const card = new RiverWiseCard();
+  card.config = { provider: "uk_ea", gauge: "UK1" };
+  for (const [items, expected] of [
+    [[{ dateTime: later, value: 0 }, { dateTime: earlier, value: 8 }], 0],
+    [[{ dateTime: earlier, value: 2 }, { dateTime: later, value: 4 }, null], 4],
+    [{ dateTime: earlier, value: 3 }, 3],
+    [[{ value: 5 }], 5],
+    [[], null],
+  ]) {
+    card.fetchJson = async url => {
+      if (url.endsWith("?latest")) return { items };
+      if (url.includes("/readings")) return { items: { dateTime: later, value: 2 } };
+      return { items: { stationReference: "UK1", measures: [
+        { "@id": "https://example.test/level", parameter: "level", unitName: "m" },
+        { "@id": "https://example.test/flow", parameter: "flow", unitName: "m³/s" },
+      ] } };
+    };
+    const model = await card.loadUkEa(debugData());
+    strict.equal(model.flow, expected);
+    strict.equal(model.flowUnit, "m³/s");
+    strict.equal(model.stage, 2);
+    strict.equal(model.updated, later);
+  }
+});
