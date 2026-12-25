@@ -281,12 +281,7 @@ class RiverWiseCard extends HTMLElement {
     const readingsUrl = `${this.httpsUrl(levelMeasure["@id"])}/readings?_sorted&_limit=288`;
     const readingsData = await this.fetchJson(readingsUrl, signal);
     const observedPoints = this.normalizeEaReadings(readingsData && readingsData.items);
-    const latest = observedPoints.length ? observedPoints[observedPoints.length - 1] : null;
-    const previous = observedPoints.length > 4
-      ? observedPoints[observedPoints.length - 5]
-      : observedPoints.length > 1
-        ? observedPoints[observedPoints.length - 2]
-        : null;
+    const latest = observedPoints.at(-1);
 
     let flow = null;
     let flowUnit = "";
@@ -330,7 +325,7 @@ class RiverWiseCard extends HTMLElement {
       flow,
       flowUnit,
       updated: latest ? latest.time.toISOString() : null,
-      trend: this.trend(latest, previous),
+      trend: this.seriesTrend(observedPoints),
       category: this.categoryFor(latest ? latest.stage : null, thresholds),
       thresholds,
       floodStage: null,
@@ -365,23 +360,12 @@ class RiverWiseCard extends HTMLElement {
 
     const discharge = this.pickDeTimeseries(station && station.timeseries, "Q");
     const observedPoints = this.normalizeDeMeasurements(measurements);
-    const latestPoint = observedPoints.length ? observedPoints[observedPoints.length - 1] : null;
-    const previousPoint = observedPoints.length > 4
-      ? observedPoints[observedPoints.length - 5]
-      : observedPoints.length > 1
-        ? observedPoints[observedPoints.length - 2]
-        : null;
-    const current = waterLevel.currentMeasurement || null;
-    const currentStage = this.validNumber(current && current.value) !== null
-      ? this.validNumber(current.value)
-      : latestPoint
-        ? latestPoint.stage
-        : null;
-    const updated = current && current.timestamp
-      ? current.timestamp
-      : latestPoint
-        ? latestPoint.time.toISOString()
-        : null;
+    const current = waterLevel.currentMeasurement;
+    const { stage: currentStage, updated, fromStatus } = this.selectStage(
+      observedPoints, current?.value, current?.timestamp,
+    );
+    // The published state only applies to the measurement it accompanied.
+    const official = fromStatus ? current : null;
 
     debug.gaugeMetadataReceived = Boolean(station && station.uuid);
     debug.observedDataCount = observedPoints.length;
@@ -405,8 +389,8 @@ class RiverWiseCard extends HTMLElement {
       flow: this.validNumber(discharge && discharge.currentMeasurement && discharge.currentMeasurement.value),
       flowUnit: discharge && discharge.unit ? discharge.unit : "",
       updated,
-      trend: this.trend(latestPoint, previousPoint),
-      category: this.deWaterCategory(current),
+      trend: this.seriesTrend(observedPoints, currentStage, updated),
+      category: this.deWaterCategory(official),
       thresholds: {},
       floodStage: null,
       observedPoints,
@@ -415,7 +399,7 @@ class RiverWiseCard extends HTMLElement {
       impacts: [],
       attribution: "Water-level data: Wasserstraßen- und Schifffahrtsverwaltung des Bundes (WSV), PEGELONLINE.",
       riverName: station.water && (station.water.longname || station.water.shortname) || "",
-      deWaterState: this.deWaterStateLabel(current),
+      deWaterState: this.deWaterStateLabel(official),
     };
   }
 
@@ -431,16 +415,7 @@ class RiverWiseCard extends HTMLElement {
   }
 
   normalizeDeMeasurements(items, limit = 288) {
-    if (!Array.isArray(items)) return [];
-    const points = items
-      .map((item) => ({
-        time: new Date(item.timestamp),
-        stage: this.validNumber(item.value),
-        flow: null,
-        generatedTime: item.timestamp,
-      }))
-      .filter((point) => point.stage !== null && !Number.isNaN(point.time.getTime()))
-      .sort((a, b) => a.time - b.time);
+    const points = this.normalizeSeries(items, "timestamp", "value");
 
     if (points.length <= limit) return points;
     const sampled = [];
@@ -514,27 +489,12 @@ class RiverWiseCard extends HTMLElement {
   }
 
   normalizeEaReadings(items) {
-    if (!Array.isArray(items)) return [];
-    return items
-      .map((item) => ({
-        time: new Date(item.dateTime),
-        stage: this.validNumber(item.value),
-        flow: null,
-        generatedTime: item.dateTime,
-      }))
-      .filter((point) => point.stage !== null && !Number.isNaN(point.time.getTime()));
+    return this.normalizeSeries(items, "dateTime", "value");
   }
 
   normalize(metadata, observed, forecast, debug) {
     const observedPoints = this.normalizePoints(observed && observed.data);
     const forecastPoints = this.normalizePoints(forecast && forecast.data);
-    const latest = observedPoints.length ? observedPoints[observedPoints.length - 1] : null;
-    const previous = observedPoints.length > 4
-      ? observedPoints[observedPoints.length - 5]
-      : observedPoints.length > 1
-        ? observedPoints[observedPoints.length - 2]
-        : null;
-
     const observedStatus = metadata && metadata.status && metadata.status.observed
       ? metadata.status.observed
       : {};
@@ -542,15 +502,21 @@ class RiverWiseCard extends HTMLElement {
       ? metadata.flood.categories
       : {};
 
-    const currentStage = this.validNumber(observedStatus.primary) !== null
-      ? this.validNumber(observedStatus.primary)
-      : latest
-        ? latest.stage
-        : null;
-    const currentFlow = this.validNumber(observedStatus.secondary);
+    const { stage: currentStage, updated, fromStatus } = this.selectStage(
+      observedPoints, observedStatus.primary, observedStatus.validTime,
+    );
+    const latest = observedPoints.at(-1);
+    const statusFlow = this.validNumber(observedStatus.secondary);
+    const sameTime = latest && latest.time.getTime() === this.readTime(observedStatus.validTime)?.getTime();
+    const historyFlow = !fromStatus || sameTime ? latest?.flow ?? null : null;
+    const useStatusFlow = statusFlow !== null && (fromStatus || !latest || (sameTime && historyFlow === null));
+    const currentFlow = useStatusFlow ? statusFlow : historyFlow;
+    const stageUnit = (fromStatus ? observedStatus.primaryUnit : observed?.primaryUnits)
+      || observedStatus.primaryUnit || observed?.primaryUnits || "ft";
+    const flowUnit = (useStatusFlow ? observedStatus.secondaryUnit : observed?.secondaryUnits)
+      || observedStatus.secondaryUnit || observed?.secondaryUnits || "";
     const floodStage = this.validNumber(thresholds.minor && thresholds.minor.stage);
     const crest = this.findForecastCrest(forecastPoints);
-    const updated = observedStatus.validTime || (latest ? latest.time.toISOString() : null);
 
     debug.gaugeMetadataReceived = Boolean(metadata && metadata.lid);
     debug.observedDataCount = observedPoints.length;
@@ -574,11 +540,13 @@ class RiverWiseCard extends HTMLElement {
       name: (metadata && metadata.name) || this.config.title,
       id: (metadata && metadata.lid) || this.config.gauge,
       stage: currentStage,
-      stageUnit: observedStatus.primaryUnit || (observed && observed.primaryUnits) || "ft",
+      stageUnit,
       flow: currentFlow,
-      flowUnit: observedStatus.secondaryUnit || (observed && observed.secondaryUnits) || "",
+      flowUnit,
       updated,
-      trend: this.trend(latest, previous),
+      trend: observed?.primaryUnits && observed.primaryUnits !== stageUnit
+        ? this.trend(null, null)
+        : this.seriesTrend(observedPoints, currentStage, updated),
       category: this.categoryFor(currentStage, thresholds),
       thresholds,
       floodStage,
@@ -592,16 +560,53 @@ class RiverWiseCard extends HTMLElement {
   }
 
   normalizePoints(data) {
-    if (!Array.isArray(data)) return [];
+    return this.normalizeSeries(data, "validTime", "primary", "secondary", "generatedTime");
+  }
 
-    return data
-      .map((point) => ({
-        time: new Date(point.validTime),
-        stage: this.validNumber(point.primary),
-        flow: this.validNumber(point.secondary),
-        generatedTime: point.generatedTime,
-      }))
-      .filter((point) => point.stage !== null && !Number.isNaN(point.time.getTime()));
+  readTime(value) {
+    // Date(null) and Date(false) would silently create observations in 1970.
+    if (typeof value !== "string" && !Number.isFinite(value)) return null;
+    const time = new Date(value);
+    return Number.isFinite(time.getTime()) ? time : null;
+  }
+
+  normalizeSeries(items, timeKey, stageKey, flowKey, generatedKey = timeKey) {
+    if (!Array.isArray(items)) return [];
+    const points = new Map();
+    for (const item of items) {
+      const stage = this.validNumber(item?.[stageKey]);
+      const time = this.readTime(item?.[timeKey]);
+      if (stage === null || !time) continue;
+      // Keep the last valid row at each instant, even across differing UTC offsets.
+      points.set(time.getTime(), {
+        time,
+        stage,
+        flow: flowKey ? this.validNumber(item[flowKey]) : null,
+        generatedTime: item[generatedKey],
+      });
+    }
+    return Array.from(points.values()).sort((a, b) => a.time - b.time);
+  }
+
+  selectStage(points, value, timestamp) {
+    const latest = points.at(-1);
+    const stage = this.validNumber(value);
+    const time = this.readTime(timestamp);
+    // Metadata and history can refresh independently. Prefer a dated value and
+    // keep its timestamp with it. On a tie, use the provider's current status.
+    if (stage !== null && (!latest || (time && time >= latest.time))) {
+      return { stage, updated: time?.toISOString() ?? null, fromStatus: true };
+    }
+    return { stage: latest?.stage ?? null, updated: latest?.time.toISOString() ?? null, fromStatus: false };
+  }
+
+  seriesTrend(points, stage = points.at(-1)?.stage, updated) {
+    const last = points.at(-1);
+    const appended = updated && last && new Date(updated) > last.time;
+    // Compare four intervals back where available, otherwise one interval.
+    const length = points.length + (appended ? 1 : 0);
+    const previous = length >= 5 ? points[length - 5] : points[length - 2];
+    return this.trend({ stage }, previous);
   }
 
   validNumber(value) {
@@ -612,7 +617,7 @@ class RiverWiseCard extends HTMLElement {
 
   trend(latest, previous) {
     if (!latest || !previous) {
-      return { label: "steady", delta: 0 };
+      return { label: "Unavailable", delta: null };
     }
 
     const delta = latest.stage - previous.stage;
@@ -633,7 +638,7 @@ class RiverWiseCard extends HTMLElement {
     if (moderate !== null && stage >= moderate) return "Moderate Flood";
     if (minor !== null && stage >= minor) return "Minor Flood";
     if (action !== null && stage >= action) return "Action";
-    return "Normal";
+    return [major, moderate, minor, action].every(stage => stage === null) ? "Unknown" : "Normal";
   }
 
   findForecastCrest(points) {
@@ -645,25 +650,26 @@ class RiverWiseCard extends HTMLElement {
   }
 
   forecastSummary(model) {
+    const trend = model.trend?.delta != null ? ` and ${model.trend.label}` : "";
     if (model.provider === "uk_ea") {
-      const trend = model.trend && model.trend.label ? model.trend.label : "steady";
+      if (model.stage === null) return "No Environment Agency level reading available.";
       const typical = model.typicalRangeHigh !== null && model.typicalRangeHigh !== undefined
         ? ` Typical high is ${this.formatNumber(model.typicalRangeHigh, 2)} ${model.stageUnit}.`
         : "";
-      return `Latest Environment Agency reading is ${this.formatNumber(model.stage, 2)} ${model.stageUnit} and ${trend}.${typical}`;
+      return `Latest Environment Agency reading is ${this.formatNumber(model.stage, 2)} ${model.stageUnit}${trend}.${typical}`;
     }
     if (model.provider === "de_pegelonline") {
-      const trend = model.trend && model.trend.label ? model.trend.label : "steady";
+      if (model.stage === null) return "No PEGELONLINE water level reading available.";
       const river = model.riverName ? ` on the ${model.riverName}` : "";
       const state = model.deWaterState && model.deWaterState !== "unknown" ? ` Official water state: ${model.deWaterState}.` : "";
-      return `Latest PEGELONLINE reading${river} is ${this.formatNumber(model.stage, 2)} ${model.stageUnit} and ${trend}.${state}`;
+      return `Latest PEGELONLINE reading${river} is ${this.formatNumber(model.stage, 2)} ${model.stageUnit}${trend}.${state}`;
     }
 
     if (!model.crest) {
       return "Forecast data is not available for this gauge.";
     }
 
-    const crestText = `${this.formatNumber(model.crest.stage, 1)} ${model.stageUnit}`;
+    const crestText = `${this.formatNumber(model.crest.stage, 2)} ${model.stageUnit}`;
     const crestTime = this.formatTime(model.crest.time);
 
     if (model.floodStage === null) {
@@ -671,11 +677,13 @@ class RiverWiseCard extends HTMLElement {
     }
 
     const distance = model.floodStage - model.crest.stage;
-    const relation = distance >= 0 ? "below" : "above";
+    const relation = distance > 0 ? "below" : "above";
     const crestCategory = this.categoryFor(model.crest.stage, model.thresholds);
     const lead = crestCategory === "Normal" ? "Below flood stage" : `${crestCategory} forecast`;
 
-    return `${lead}. Crest expected ${crestTime} at ${crestText}. Forecast crest is ${Math.abs(distance).toFixed(1)} ${model.stageUnit} ${relation} flood stage.`;
+    const difference = Math.abs(distance) < 0.05 ? "less than 0.1" : Math.abs(distance).toFixed(1);
+    const comparison = distance === 0 ? "at" : `${difference} ${model.stageUnit} ${relation}`;
+    return `${lead}. Crest expected ${crestTime} at ${crestText}. Forecast crest is ${comparison} flood stage.`;
   }
 
   formatTime(value) {
@@ -730,6 +738,8 @@ class RiverWiseCard extends HTMLElement {
         }
 
         .wrap {
+          container-type: inline-size;
+          overflow-wrap: anywhere;
           padding: 18px;
           display: grid;
           gap: 16px;
@@ -774,6 +784,11 @@ class RiverWiseCard extends HTMLElement {
           background: color-mix(in srgb, var(--river-wise-normal) 16%, transparent);
           color: var(--river-wise-normal);
           white-space: nowrap;
+        }
+
+        .pill.unknown {
+          color: var(--secondary-text-color);
+          background: var(--river-wise-soft);
         }
 
         .pill.action {
@@ -863,8 +878,36 @@ class RiverWiseCard extends HTMLElement {
         svg {
           display: block;
           width: 100%;
-          height: 260px;
+          height: auto;
+          max-height: 260px;
           overflow: visible;
+        }
+
+        .threshold-key {
+          display: none;
+        }
+
+        /* The SVG uses a 640-unit viewBox. Keep small dashboard columns
+           legible and move threshold text away from closely spaced lines. */
+        @container (max-width: 500px) {
+          svg .axis-label, svg .time-label {
+            font-size: clamp(14px, 32px - 3.6cqi, 23px);
+          }
+
+          svg path, svg .threshold {
+            vector-effect: non-scaling-stroke;
+          }
+
+          svg .threshold-label {
+            display: none;
+          }
+
+          .threshold-key {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 12px;
+            font-size: 12px;
+          }
         }
 
         .axis,
@@ -998,7 +1041,7 @@ class RiverWiseCard extends HTMLElement {
 
     const width = 640;
     const height = 260;
-    const pad = { left: 42, right: 18, top: 18, bottom: 34 };
+    const pad = { left: 58, right: 18, top: 18, bottom: 40 };
     const thresholds = this.thresholdList(model.thresholds);
     const stages = points.map((point) => point.stage);
     const minStage = Math.floor(Math.min(...stages) - 1);
@@ -1016,7 +1059,18 @@ class RiverWiseCard extends HTMLElement {
 
     const current = observed.length ? observed[observed.length - 1] : null;
     const crest = model.crest;
-    const tickTimes = [points[0], points[Math.floor(points.length / 2)], points[points.length - 1]].filter(Boolean);
+    const duration = maxTime - minTime;
+    const shortSeries = duration < 24 * 60 * 60 * 1000;
+    const tickTimes = minTime === maxTime ? [minTime] : [minTime, maxTime];
+    if (duration >= (shortSeries ? 2 * 60 * 1000 : 48 * 60 * 60 * 1000)) {
+      tickTimes.splice(1, 0, (minTime + maxTime) / 2);
+    }
+    const timeFormat = new Intl.DateTimeFormat(undefined, shortSeries
+      ? { hour: "numeric", minute: "2-digit" }
+      : { month: "short", day: "numeric" });
+    const seriesLabel = observed.length
+      ? (forecast.length ? "Observed and forecast" : "Observed")
+      : "Forecast";
     const yTicks = [maxStage, (minStage + maxStage) / 2, minStage];
     const thresholdColor = {
       action: "#d7a414",
@@ -1041,7 +1095,7 @@ class RiverWiseCard extends HTMLElement {
     };
     const thresholdLabel = (item) => {
       const suffix = item.stage > maxStage ? " above view" : item.stage < minStage ? " below view" : "";
-      return `${item.key} ${this.formatNumber(item.stage, 0)} ${model.stageUnit}${suffix}`;
+      return `${item.key} ${item.stage} ${model.stageUnit}${suffix}`;
     };
     const renderedThresholds = thresholds
       .map((item) => ({
@@ -1053,22 +1107,22 @@ class RiverWiseCard extends HTMLElement {
 
     return `
       <div class="legend">
-        <span class="legend-item"><span class="legend-swatch"></span>Observed</span>
+        ${observed.length ? `<span class="legend-item"><span class="legend-swatch"></span>Observed</span>` : ""}
         ${forecast.length ? `<span class="legend-item"><span class="legend-swatch forecast-line"></span>Forecast</span>` : ""}
       </div>
-      <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Observed and forecast river stage hydrograph">
+      <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${seriesLabel} river stage hydrograph">
         ${[0, 0.5, 1].map((n) => {
           const lineY = pad.top + n * innerHeight;
           return `<line class="grid" x1="${pad.left}" x2="${width - pad.right}" y1="${lineY}" y2="${lineY}"></line>`;
         }).join("")}
         ${yTicks.map((tick) => `
-          <text class="axis-label" x="${pad.left - 7}" y="${y(tick) + 3}" text-anchor="end">${this.formatNumber(tick, 0)}</text>
+          <text class="axis-label" x="${pad.left - 7}" y="${y(tick) + 3}" text-anchor="end">${tick}</text>
         `).join("")}
 
         ${renderedThresholds.map((item) => {
           return `
           <line class="threshold ${item.outOfRange ? "out-of-range" : ""}" x1="${pad.left}" x2="${width - pad.right}" y1="${item.lineY}" y2="${item.lineY}" stroke="${thresholdColor[item.key]}"></line>
-          <text x="${width - pad.right - 4}" y="${item.lineY - 4}" text-anchor="end" font-size="10" fill="${thresholdColor[item.key]}">${this.escape(thresholdLabel(item))}</text>
+          <text class="threshold-label" x="${width - pad.right - 4}" y="${item.lineY - 4}" text-anchor="end" font-size="10" fill="${thresholdColor[item.key]}">${this.escape(thresholdLabel(item))}</text>
           `;
         }).join("")}
 
@@ -1078,10 +1132,19 @@ class RiverWiseCard extends HTMLElement {
         ${crest ? `<circle cx="${x(crest.time)}" cy="${y(crest.stage)}" r="4" fill="#2f6fba" stroke="white" stroke-width="2"></circle>` : ""}
 
         <line class="axis" x1="${pad.left}" x2="${width - pad.right}" y1="${height - pad.bottom}" y2="${height - pad.bottom}"></line>
-        ${tickTimes.map((point) => `
-          <text x="${x(point.time)}" y="${height - 8}" text-anchor="middle" font-size="10" fill="currentColor">${this.escape(new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(point.time))}</text>
+        ${tickTimes.map((time, index) => `
+          <text class="time-label" x="${x(new Date(time))}" y="${height - 8}" text-anchor="${index === 0 ? "start" : index === tickTimes.length - 1 ? "end" : "middle"}" font-size="10" fill="currentColor">${this.escape(timeFormat.format(time))}</text>
         `).join("")}
       </svg>
+      ${renderedThresholds.length ? `
+        <div class="threshold-key">
+          ${renderedThresholds.map((item) => `
+            <span class="legend-item">
+              <span class="legend-swatch" style="border-top: 2px dashed ${thresholdColor[item.key]}"></span>
+              ${this.escape(thresholdLabel(item))}
+            </span>
+          `).join("")}
+        </div>` : ""}
     `;
   }
 
@@ -1126,11 +1189,13 @@ class RiverWiseCard extends HTMLElement {
       console.debug("RiverWise debug", debug);
     }
 
+    const provider = debug.provider === "uk_ea" ? "Environment Agency"
+      : debug.provider === "de_pegelonline" ? "PEGELONLINE" : "NWPS";
     this.shadowRoot.querySelector(".wrap").innerHTML = `
       <div class="header">
         <h2>${this.escape(this.config.title)}</h2>
       </div>
-      <div>Unable to load NWPS gauge data: ${this.escape(error.message)}</div>
+      <div>Unable to load ${provider} gauge data. ${this.escape(error.message)}</div>
     `;
   }
 

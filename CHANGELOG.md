@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Order observations and forecasts by timestamp across all three providers. Skip malformed rows, preserve zero readings and keep the last valid sample for each instant.
+- Keep the displayed stage, timestamp and applicable state together when a station's metadata and history arrive at different times.
+- Show an unavailable trend for insufficient history and an unknown category when thresholds or water states are missing. Identify the correct provider in load errors.
+- Preserve fractional threshold values and distinguish crests at flood stage from crests just above or below it.
+- Improve narrow hydrographs with larger axis labels and a separate threshold key. Avoid duplicated ticks for a single point and identify only the series actually plotted.
+
 ## 0.2.10
 
 ### Fixed
