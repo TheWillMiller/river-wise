@@ -73,42 +73,15 @@ Refreshes do not overlap. Provider errors are retried at the next interval, and 
 
 ## Installation
 
-### Recommended: HACS Custom Repository
+<!-- ha-marketplace:exclude-start -->
 
-[![Open RiverWise in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=TheWillMiller&repository=river-wise&category=plugin)
+### Recommended: Marketplace or HACS
 
-RiverWise is not yet listed in the default/searchable HACS store. Until it is accepted into the default HACS list, install it as a custom HACS repository.
+[Open RiverWise in Home Assistant](https://my.home-assistant.io/redirect/hacs_repository/?owner=TheWillMiller&repository=river-wise&category=plugin)
 
-1. Open **HACS** in Home Assistant.
-2. Open the three-dot menu in the top right.
-3. Choose **Custom repositories**.
-4. Add this repository URL:
+On Home Assistant 2026.11 or newer, go to **Settings → Marketplace**, search for **RiverWise**, and install it. On older Home Assistant systems with HACS installed, search for **RiverWise** there and download it.
 
-```text
-https://github.com/TheWillMiller/river-wise
-```
-
-5. For category, choose **Dashboard**.
-
-   If your HACS version uses older wording, choose the dashboard/card/frontend/plugin-style option.
-
-6. Install **RiverWise**.
-7. Refresh Home Assistant.
-
-A hard browser refresh is recommended after installing or updating:
-
-- Windows/Linux: `Ctrl + F5`
-- Mac: `Cmd + Shift + R`
-
-Then add the card from your dashboard editor:
-
-1. Edit your dashboard.
-2. Add a new card.
-3. Search for **RiverWise**.
-4. Open the visual editor.
-5. Choose a provider.
-6. Select a gauge or station.
-7. Save.
+If the card does not appear in an older HACS installation, use the HACS **Custom repositories** menu to add `https://github.com/TheWillMiller/river-wise` as a dashboard repository, then download it. The manual methods below also work without Marketplace or HACS.
 
 ### Manual Install
 
@@ -135,7 +108,27 @@ type: module
 
 After changing resources, refresh Home Assistant and hard-refresh the browser tab.
 
-> CDN testing is not the preferred long-term install method. HACS is recommended for normal use.
+> CDN testing is not the preferred long-term install method. Use Marketplace or HACS for normal use.
+
+<!-- ha-marketplace:exclude-end -->
+
+If you manage dashboard resources in YAML, add the resource shown in the Marketplace install dialog.
+
+A hard browser refresh is recommended after installing or updating:
+
+- Windows/Linux: `Ctrl + F5`
+- Mac: `Cmd + Shift + R`
+
+Then add the card from your dashboard editor:
+
+1. Edit your dashboard.
+2. Add a new card.
+3. Search for **RiverWise**.
+4. Open the visual editor.
+5. Choose a provider.
+6. Select a gauge or station.
+7. Save.
+
 
 ## Quick Start
 
@@ -365,18 +358,18 @@ The full checklist is also available in [BETA_TESTER_CHECKLIST.md](BETA_TESTER_C
 If you are testing RiverWise, please report:
 
 - Home Assistant version
-- HACS version
+- HACS version, if used
 - RiverWise version
 - Browser/device
 - Provider and gauge/station code used
-- Whether you installed from HACS custom repository, manual resource, or CDN
+- Whether you installed from Marketplace, HACS, a manual resource, or the CDN
 - Screenshot of any layout issue
 - Browser console errors, if any
 - Whether the issue happens after a hard refresh
 
 Basic test steps:
 
-1. Install RiverWise from HACS custom repository.
+1. Install RiverWise from Marketplace or HACS, or use the manual setup.
 2. Add the card from the dashboard card picker.
 3. Open the visual editor.
 4. Select a provider.
