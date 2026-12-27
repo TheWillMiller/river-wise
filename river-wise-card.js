@@ -316,7 +316,8 @@ class RiverWiseCard extends HTMLElement {
         const latestFlow = this.normalizeEaReadings(flowItems).at(-1);
         // The latest endpoint may supply a single undated value. Multiple
         // readings require timestamps to determine which one is current.
-        flow = latestFlow?.stage ?? (flowItems.length === 1 ? this.validNumber(flowItems[0]?.value) : null);
+        const undatedFlow = flowItems.length === 1 && flowItems[0]?.dateTime == null ? flowItems[0] : null;
+        flow = latestFlow?.stage ?? this.validNumber(undatedFlow?.value);
         flowUnit = flowMeasure.unitName || "";
       } catch (error) {
         debug.fallbackBehavior.push(`UK flow unavailable: ${error.message}`);

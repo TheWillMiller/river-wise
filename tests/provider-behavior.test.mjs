@@ -310,6 +310,12 @@ test("UK flow uses the newest valid timestamp and accepts a single latest readin
     [[{ dateTime: earlier, value: 2 }, { dateTime: later, value: 4 }, null], 4],
     [{ dateTime: earlier, value: 3 }, 3],
     [[{ value: 5 }], 5],
+    [[{ dateTime: null, value: 0 }], 0],
+    [[{ dateTime: "invalid timestamp", value: 15 }], null],
+    [[{ dateTime: "", value: 15 }], null],
+    [[{ dateTime: 8.64e15 + 1, value: 15 }], null],
+    [[{ value: Number.POSITIVE_INFINITY }], null],
+    [[{ dateTime: later, value: Number.POSITIVE_INFINITY }], null],
     [[], null],
   ]) {
     card.fetchJson = async url => {
