@@ -295,7 +295,15 @@ class RiverWiseCard extends HTMLElement {
         const flowData = await this.fetchJson(`${this.httpsUrl(flowMeasure["@id"])}/readings?latest`, signal);
         const flowItems = Array.isArray(flowData.items) ? flowData.items : [];
         const latestFlow = flowItems.length ? flowItems[flowItems.length - 1] : null;
-        flow = this.validNumber(latestFlow && latestFlow.value);
+        const rawFlowTime = latestFlow?.dateTime;
+        const expectedFlowTime = typeof rawFlowTime === "string" &&
+          /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(rawFlowTime);
+        const flowDay = expectedFlowTime ? new Date(rawFlowTime.slice(0, 10) + "T00:00:00Z") : null;
+        const invalidSingletonTime = flowItems.length === 1 && rawFlowTime != null &&
+          (!expectedFlowTime || !Number.isFinite(flowDay.getTime()) ||
+            flowDay.toISOString().slice(0, 10) !== rawFlowTime.slice(0, 10) ||
+            !Number.isFinite(Date.parse(rawFlowTime)));
+        flow = invalidSingletonTime ? null : this.validNumber(latestFlow && latestFlow.value);
         flowUnit = flowMeasure.unitName || "";
       } catch (error) {
         debug.fallbackBehavior.push(`UK flow unavailable: ${error.message}`);
