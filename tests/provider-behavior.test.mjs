@@ -138,3 +138,39 @@ const station = {
 }
 
 console.log("RiverWise provider behavior tests passed");
+
+// UK provider accepts only valid explicitly dated singleton flow readings, without changing its stage.
+{
+  const stamp = "2026-12-26T19:00:00Z";
+  const card = new RiverWiseCard();
+  card.config = { provider: "uk_ea", gauge: "UK1" };
+  const cases = [
+    [[{dateTime: "bad timestamp", value: 15}], null],
+    [[{dateTime: "", value: 15}], null],
+    [[{dateTime: "2026", value: 15}], null],
+    [[{dateTime: "2026-02-30T19:00:00Z", value: 15}], null],
+    [[{dateTime: "2026-12-26T20:00:00+01:00", value: 15}], 15],
+    [[{dateTime: 8.64e15 + 1, value: 15}], null],
+    [[{dateTime: stamp, value: 15}], 15],
+    [[{dateTime: null, value: 0}], 0],
+    [[{value: 0}], 0],
+    [[{dateTime: stamp, value: Infinity}], null],
+    [[{dateTime: stamp, value: 2}, {dateTime: stamp, value: 7}], 7],
+    [[], null],
+  ];
+  for (const [items, expected] of cases) {
+    card.fetchJson = async (url) => {
+      if (url.endsWith("?latest")) return { items };
+      if (url.includes("/readings")) return { items: [{dateTime: stamp, value: 2}] };
+      return { items: { stationReference: "UK1", measures: [
+        {"@id": "https://example.test/level", parameter: "level", unitName: "m"},
+        {"@id": "https://example.test/flow", parameter: "flow", unitName: "m³/s"},
+      ] } };
+    };
+    const model = await card.loadUkEa({fallbackBehavior: [], missingFields: []});
+    assert(model.flow === expected, `UK flow expected ${expected}; received ${model.flow}`);
+    assert(model.stage === 2 && model.updated === new Date(stamp).toISOString(), "UK stage/time must remain unchanged");
+    assert(model.flowUnit === "m³/s", "UK flow units must remain unchanged");
+  }
+  console.log("12 UK flow provider fixture cases passed");
+}

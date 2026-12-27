@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.11
+
+### Fixed
+
+- Do not display a UK Environment Agency flow reading as current when its sole sample has a malformed explicit timestamp. Undated single readings and the separate river-level display still work.
+
 ## 0.2.10
 
 ### Fixed
